@@ -77,12 +77,15 @@ jobs:
           fi
           ACR="$(jq -r .acrName.value <<<"$OUT")"
           APP="$(jq -r .containerAppName.value <<<"$OUT")"
-          if [ -z "$ACR" ] || [ "$ACR" = "null" ] || [ -z "$APP" ] || [ "$APP" = "null" ]; then
-            echo "::error::deployment outputs missing acrName/containerAppName — re-run the infra-deploy workflow."
+          IDENTITY="$(jq -r .containerAppIdentityResourceId.value <<<"$OUT")"
+          if [ -z "$ACR" ] || [ "$ACR" = "null" ] || [ -z "$APP" ] || [ "$APP" = "null" ] \
+             || [ -z "$IDENTITY" ] || [ "$IDENTITY" = "null" ]; then
+            echo "::error::deployment outputs missing acrName/containerAppName/containerAppIdentityResourceId — re-run the infra-deploy workflow."
             exit 1
           fi
           echo "ACR_NAME=$ACR" >> "$GITHUB_OUTPUT"
           echo "CONTAINER_APP_NAME=$APP" >> "$GITHUB_OUTPUT"
+          echo "IDENTITY_RESOURCE_ID=$IDENTITY" >> "$GITHUB_OUTPUT"
           echo "resolved ACR_NAME=$ACR CONTAINER_APP_NAME=$APP"
 
       - uses: docker/setup-buildx-action@v3
@@ -100,16 +103,14 @@ jobs:
             -f src/upload-app/Dockerfile src/upload-app
           docker push "$SERVER/upload-app:${{ github.sha }}"
           docker push "$SERVER/upload-app:latest"
-          # Pull auth for the ACR image uses the app's system-assigned identity
-          # ('system'), which infra-deploy's rbac module granted AcrPull. The app
-          # is created WITHOUT a registry entry so its first revision can
-          # provision with the public placeholder image before any role
-          # assignment exists (chicken-and-egg otherwise).
+          # Express environments require a user-assigned identity for private
+          # image pulls. AcrPull is granted during infra-deploy; register it only
+          # now so the initial public placeholder revision can start first.
           az containerapp registry set \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \
             --server "$SERVER" \
-            --identity system
+            --identity "${{ steps.infra.outputs.IDENTITY_RESOURCE_ID }}"
           az containerapp update \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \

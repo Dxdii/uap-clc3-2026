@@ -128,7 +128,7 @@ az account list-locations --query "[].{name: name, displayName: displayName}" -o
 # 'az provider show' region lists are only complete once the RP is registered.
 # Registration is async -> register everything first, then wait for 'Registered'.
 info "Step 0b: registering required resource providers (Cognitive Services is NOT pre-registered on Azure for Students) ..."
-REQUIRED_RPS="Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid Microsoft.Insights Microsoft.OperationalInsights Microsoft.Resources Microsoft.Storage Microsoft.Web"
+REQUIRED_RPS="Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid Microsoft.Insights Microsoft.ManagedIdentity Microsoft.OperationalInsights Microsoft.Resources Microsoft.Storage Microsoft.Web"
 for rp in $REQUIRED_RPS; do
   state="$(az provider show --namespace "$rp" --query registrationState -o tsv 2>/dev/null || echo Unknown)"
   if [ "$state" = "Registered" ]; then

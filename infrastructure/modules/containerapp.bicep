@@ -22,6 +22,7 @@ param uploadToken string = newGuid()
 var environmentName = 'cae-${nameSuffix}'
 var acrName = 'acr${nameSuffix}'
 var appName = 'ca-upload-${nameSuffix}'
+var identityName = 'id-ca-${nameSuffix}'
 
 resource acr 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
   name: acrName
@@ -53,12 +54,21 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   }
 }
 
+resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: identityName
+  location: location
+  tags: tags
+}
+
 resource app 'Microsoft.App/containerApps@2025-07-01' = {
   name: appName
   location: location
   tags: tags
   identity: {
-    type: 'SystemAssigned' // used by the app code (DefaultAzureCredential) for blob uploads
+    type: 'UserAssigned' // Express environments don't support system-assigned identities
+    userAssignedIdentities: {
+      '${appIdentity.id}': {}
+    }
   }
   properties: {
     environmentId: environment.id
@@ -75,13 +85,11 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
         }
       ]
       // NOTE: no `registries` entry here on purpose. The placeholder image is
-      // public (MCR), and declaring the ACR with identity 'system' would make the
-      // platform mint an ACR token at first-revision time — but AcrPull for the
-      // app identity is only assigned by modules/rbac.bicep AFTER this module
-      // completes (chicken-and-egg -> "Operation expired"). Instead,
-      // containerapp-deploy.yml adds the registry credential together with the
-      // real image (`--registry-server ... --registry-identity system`), by which
-      // time rbac.bicep has granted AcrPull.
+      // public (MCR), and declaring ACR here would make the platform mint an
+      // ACR token at first-revision time — but AcrPull is only assigned by
+      // modules/rbac.bicep AFTER this module completes (chicken-and-egg).
+      // containerapp-deploy.yml adds the user-assigned identity once AcrPull
+      // has been granted.
     }
     template: {
       containers: [
@@ -98,6 +106,10 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
             {
               name: 'STORAGE_ACCOUNT_NAME'
               value: storageAccountName
+            }
+            {
+              name: 'AZURE_CLIENT_ID'
+              value: appIdentity.properties.clientId
             }
             {
               name: 'CONTAINER_NAME'
@@ -124,7 +136,8 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
 
 output name string = app.name
 output fqdn string = app.properties.configuration.ingress.fqdn
-output principalId string = app.identity.principalId
+output principalId string = appIdentity.properties.principalId
+output identityResourceId string = appIdentity.id
 output acrId string = acr.id
 output acrName string = acr.name
 output acrLoginServer string = acr.properties.loginServer

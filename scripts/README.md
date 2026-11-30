@@ -29,16 +29,16 @@ shows `Registered`:
 ```
 Microsoft.App  Microsoft.Authorization  Microsoft.CognitiveServices
 Microsoft.ContainerRegistry  Microsoft.DocumentDB  Microsoft.EventGrid
-Microsoft.Insights  Microsoft.OperationalInsights  Microsoft.Resources
-Microsoft.Storage  Microsoft.Web
+Microsoft.Insights  Microsoft.ManagedIdentity  Microsoft.OperationalInsights
+Microsoft.Resources  Microsoft.Storage  Microsoft.Web
 ```
 
 - **CLI (manual equivalent):**
   ```bash
   for rp in Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices \
             Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid \
-            Microsoft.Insights Microsoft.OperationalInsights Microsoft.Resources \
-            Microsoft.Storage Microsoft.Web; do
+            Microsoft.Insights Microsoft.ManagedIdentity Microsoft.OperationalInsights \
+            Microsoft.Resources Microsoft.Storage Microsoft.Web; do
     az provider register --namespace "$rp"   # async — poll until Registered:
     az provider show --namespace "$rp" --query registrationState -o tsv
   done

@@ -12,7 +12,7 @@ Two protections against accidental cost/abuse:
   - uploads are size-limited (MAX_UPLOAD_BYTES, default 10 MB) and read in
     bounded chunks — the container only has 0.5 GiB of memory.
 
-Authentication to Storage is via the container app's system-assigned managed
+Authentication to Storage is via the container app's user-assigned managed
 identity (DefaultAzureCredential) — no keys in code or config.
 
 Local run:

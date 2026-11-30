@@ -99,8 +99,8 @@ resource raCappStorage 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 // Container APP identity -> AcrPull on the registry (image pulls). The registry
-// entry with identity 'system' (the app's system-assigned identity) is added by
-// containerapp-deploy.yml when it switches to the ACR image — NOT in
+// entry with the user-assigned identity is added by containerapp-deploy.yml
+// when it switches to the ACR image — NOT in
 // containerapp.bicep, because the first revision (public placeholder image) must
 // provision before this role assignment can exist (chicken-and-egg).
 resource raCappAcr 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
