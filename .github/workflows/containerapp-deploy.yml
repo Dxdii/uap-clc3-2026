@@ -77,12 +77,15 @@ jobs:
           fi
           ACR="$(jq -r .acrName.value <<<"$OUT")"
           APP="$(jq -r .containerAppName.value <<<"$OUT")"
-          if [ -z "$ACR" ] || [ "$ACR" = "null" ] || [ -z "$APP" ] || [ "$APP" = "null" ]; then
-            echo "::error::deployment outputs missing acrName/containerAppName — re-run the infra-deploy workflow."
+          IDENTITY="$(jq -r .containerAppIdentityResourceId.value <<<"$OUT")"
+          if [ -z "$ACR" ] || [ "$ACR" = "null" ] || [ -z "$APP" ] || [ "$APP" = "null" ] \
+             || [ -z "$IDENTITY" ] || [ "$IDENTITY" = "null" ]; then
+            echo "::error::deployment outputs missing acrName/containerAppName/containerAppIdentityResourceId — re-run the infra-deploy workflow."
             exit 1
           fi
           echo "ACR_NAME=$ACR" >> "$GITHUB_OUTPUT"
           echo "CONTAINER_APP_NAME=$APP" >> "$GITHUB_OUTPUT"
+          echo "IDENTITY_RESOURCE_ID=$IDENTITY" >> "$GITHUB_OUTPUT"
           echo "resolved ACR_NAME=$ACR CONTAINER_APP_NAME=$APP"
 
       - uses: docker/setup-buildx-action@v3
@@ -100,8 +103,13 @@ jobs:
             -f src/upload-app/Dockerfile src/upload-app
           docker push "$SERVER/upload-app:${{ github.sha }}"
           docker push "$SERVER/upload-app:latest"
-          # Bicep configures this private registry with the app's user-assigned
-          # identity and grants AcrPull before the app resource is created.
+          # Explicitly set the registry identity before updating the image.
+          # Express requires a user-assigned identity for private image pulls.
+          az containerapp registry set \
+            --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
+            --resource-group "${{ vars.RESOURCE_GROUP }}" \
+            --server "$SERVER" \
+            --identity "${{ steps.infra.outputs.IDENTITY_RESOURCE_ID }}"
           az containerapp update \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \

@@ -143,7 +143,8 @@ Findings fixed along the way (all committed on `feature/ci-token-auth`):
   "Operation expired" (~20 min) and the whole deployment failed (ACA system log:
   `FetchingKeyVaultSecretFailed`). Express environments also reject system-assigned identities.
   The app now uses a user-assigned identity; its AcrPull assignment and registry configuration
-  are deployed before the app resource, so infra redeploys can pull an existing private image.
+  are deployed before the app resource, and the image deploy workflow explicitly reapplies the
+  identity with `az containerapp registry set` before updating the image.
 * **C2 — GITHUB_TOKEN cannot write repo variables on a fresh repo:** `gh variable set` from CI
   failed with HTTP 403 on `actions/variables` even with `permissions: actions: write` in the
   workflow and `default_workflow_permissions=write` set at repo level. Fix: CI no longer writes
@@ -191,7 +192,7 @@ Findings (all reproduced live):
 | E13 | az CLI 2.92: `az consumption budget create` requires `--category`/`--end-date` and rejects `--notifications` | README step 3 now uses `az rest` PUT (api-version 2023-11-01) with the full body incl. notifications |
 | E14 | Phase-split token rotation: a self-generated `uploadToken` in the manual deploy is overwritten by the CI `infra-deploy` run (which passes the `UPLOAD_TOKEN` repo secret) → saved token returns 401 | exam doc Phase 1 now uses the preflight-printed token; Phase 3 documents the `az containerapp secret show` read-back for unexpected 401 |
 | E15 | Core Tools 4.16.1 `--build local` **deletes** a pre-seeded `.python_packages` and re-runs pip without `--platform` → macOS arm64 wheels (cryptography `_rust.abi3.so`) → `invalid ELF header`, **0 functions loaded**; a second publish then skips the rebuild ("already in sync") and redeploys the broken package | README step 5 option A replaced: `rm -rf .python_packages` + `PIP_PLATFORM=manylinux2014_x86_64 PIP_PYTHON_VERSION=3.13 PIP_ABI=cp313 PIP_ONLY_BINARY=:all:` env vars → verified `1 functions loaded`, `AnalyzeImage - [blobTrigger]` |
-| E16 | Manual-only container-app deploy fails without a registry entry (C1) | Bicep now configures the ACR registry with the user-assigned identity; manual image updates only need `az containerapp update` |
+| E16 | Manual-only container-app deploy fails without a registry entry (C1) | README step 6 registers the user-assigned identity using `az containerapp registry set` before `containerapp update` |
 | E17 | `StorageBlobLogs` columns are `Uri`/`StatusCode`/`CallerIpAddress` — the documented `Uri_s`/`StatusCode_d`/`CallerIpAddress_s` fail with SEM0100 | README step 7 KQL corrected |
 | E18 | Event Grid system topic enables only `DeliveryFailures` → successful deliveries never appear in LAW; account-level Foundry `AzureOpenAIRequestUsage` emits nothing for project-endpoint calls (project resource supports only Audit/Trace/AllMetrics) → token usage must be read in ai.azure.com → Monitoring | README step 7 KQL annotated accordingly; exam doc Phase 3 updated |
 | E19 | Running a manual `func publish` while the CI `function-deploy` run is in flight → `409 DeploymentConflictException` ("on-going deployment") | exam doc Phase 2 now says to wait for each workflow run before the manual step |
