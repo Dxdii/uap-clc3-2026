@@ -362,6 +362,7 @@ if [ -z "$RECOMMENDED" ]; then
   # and can leave billable resources behind on a zero-quota student subscription
   err "no candidate region has remaining $MODEL_FAMILY GlobalStandard quota > 0 — DO NOT DEPLOY yet."
   manual "Request a quota increase (Foundry portal https://ai.azure.com -> Management center -> Quota -> Request increase; on Azure for Students approval is NOT guaranteed) or pick a region where the Quota page shows remaining > 0 TPM. See scripts/README.md section 3."
+  info "GitHub repo variables were not updated because no deployable region could be recommended."
   info "======================================================="
   exit 3
 fi
@@ -426,8 +427,10 @@ else
         TOKEN_SECRET_SIZE="$(wc -c < "$TMPD/azure-cli-tokens.b64")"
         if [ "$TOKEN_SECRET_SIZE" -gt 49152 ]; then
           err "Step 6: compressed AZURE_CLI_TOKENS exceeds GitHub's 48 KB secret limit ($TOKEN_SECRET_SIZE bytes). Refresh/login to Azure to reduce the token cache, or use a different CI authentication method."
-        elif gh secret set AZURE_CLI_TOKENS --repo "$REPO" --body-file "$TMPD/azure-cli-tokens.b64"; then
+        elif gh secret set AZURE_CLI_TOKENS --repo "$REPO" < "$TMPD/azure-cli-tokens.b64"; then
           info "secret AZURE_CLI_TOKENS set (validated base64 gzip archive; refresh by re-running this script — the refresh token lasts ~90 days)"
+        else
+          err "could not set repository secret AZURE_CLI_TOKENS in $REPO; verify gh has permission to manage Actions secrets."
         fi
       else
         err "Step 6: could not create a valid compressed Azure CLI token archive in $TMPD; check the files in $AZHOME and run 'az login' again."
@@ -444,12 +447,27 @@ else
     fi
 
     # --- repo variables consumed by the workflows ---
-    gh variable set AZURE_SUBSCRIPTION_ID --repo "$REPO" --body "$SUB"      && \
-    gh variable set AZURE_TENANT_ID       --repo "$REPO" --body "$TENANT"   && \
-    gh variable set RESOURCE_GROUP        --repo "$REPO" --body "$RG_NAME"  && \
-    gh variable set LOCATION              --repo "$REPO" --body "$LOC"      && \
-    gh variable set DEPLOYMENT_NAME       --repo "$REPO" --body "clc3-2026" \
-      && info "variables set: AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, RESOURCE_GROUP=$RG_NAME, LOCATION=$LOC, DEPLOYMENT_NAME=clc3-2026"
+    VARIABLE_FAILURES=()
+    set_repo_variable() {
+      local name="$1" value="$2"
+      if gh variable set "$name" --repo "$REPO" --body "$value"; then
+        info "repository variable set: $name"
+      else
+        err "could not set repository variable $name in $REPO"
+        VARIABLE_FAILURES+=("$name")
+      fi
+    }
+    set_repo_variable AZURE_SUBSCRIPTION_ID "$SUB"
+    set_repo_variable AZURE_TENANT_ID "$TENANT"
+    set_repo_variable RESOURCE_GROUP "$RG_NAME"
+    set_repo_variable LOCATION "$LOC"
+    set_repo_variable DEPLOYMENT_NAME "clc3-2026"
+    if [ "${#VARIABLE_FAILURES[@]}" -eq 0 ]; then
+      info "all repository variables set for $REPO (RESOURCE_GROUP=$RG_NAME, LOCATION=$LOC)"
+    else
+      err "repository variables not set: ${VARIABLE_FAILURES[*]}"
+      manual "Confirm origin points to the intended repository and that gh auth status uses an account with permission to manage Actions variables there. Then re-run scripts/preflight.sh."
+    fi
     info "The deploy workflows resolve the resource names (function app, storage, ACR, container app, image container) directly from the Azure deployment outputs (az deployment sub show) — no extra repo variables needed."
 
     info "SECURITY: AZURE_CLI_TOKENS carries YOUR credentials (Owner on your own subscription). Keep the fork PRIVATE and give write access only to yourself — anyone with write access to the repo can read secrets through a workflow. GitHub masks the value in logs."

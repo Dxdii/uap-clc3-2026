@@ -183,7 +183,7 @@ AZHOME="${AZURE_CONFIG_DIR:-$HOME/.azure}"
 FILES="azureProfile.json"
 [ -f "$AZHOME/msal_token_cache.json" ] && FILES="$FILES msal_token_cache.json"
 [ -f "$AZHOME/accessTokens.json" ] && FILES="$FILES accessTokens.json"
-tar -czf - -C "$AZHOME" $FILES | base64 | tr -d '\n' | gh secret set AZURE_CLI_TOKENS --repo "$REPO" --body-file -
+tar -czf - -C "$AZHOME" $FILES | base64 | tr -d '\n' | gh secret set AZURE_CLI_TOKENS --repo "$REPO"
 
 # 2. upload token (set once; reused by CI so it does not rotate)
 gh secret set UPLOAD_TOKEN --repo "$REPO" --body "$(openssl rand -hex 16)"   # save the printed value!
