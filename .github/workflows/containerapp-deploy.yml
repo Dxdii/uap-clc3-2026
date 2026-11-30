@@ -1,5 +1,6 @@
-# Builds the upload app image on the runner, pushes it to the ACR created by
-# infra-deploy, and updates the Container App to the new image.
+# Builds the upload app image on the runner, pushes it to GitHub Container
+# Registry (public package ghcr.io/<owner>/upload-app) and updates the Container
+# App to the new image. (Express environments cannot pull from the private ACR.)
 #
 # NOTE: `az acr build` (ACR Tasks) is NOT used on purpose — ACR Tasks are
 # blocked on Azure for Students / free-credit subscriptions
@@ -32,6 +33,7 @@ on:
 
 permissions:
   contents: read
+  packages: write # push the image to ghcr.io
 
 jobs:
   deploy:
@@ -94,33 +96,39 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Log in to ACR with an Azure AD token (no admin user needed)
-        run: |
-          TOKEN="$(az acr login --name "${{ steps.infra.outputs.ACR_NAME }}" --expose-token --query accessToken -o tsv)"
-          echo "$TOKEN" | docker login "${{ steps.infra.outputs.ACR_NAME }}.azurecr.io" \
-            -u 00000000-0000-0000-0000-000000000000 --password-stdin
+      # The image is published to GitHub Container Registry (PUBLIC package)
+      # instead of the ACR: Express environments (Azure for Students) cannot pull
+      # from a private registry at all — managed identity is rejected
+      # (ExpressRegistrySystemIdentityNotSupported) and ACR admin credentials are
+      # ignored ("BuildFailed: Authentication failed when pulling container
+      # image"). Public images (like the MCR placeholder) pull fine. The image
+      # contains only the app code; secrets come from ACA secrets at runtime.
+      - name: Log in to GHCR with the workflow token
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build and push image, update container app
         run: |
-          SERVER="${{ steps.infra.outputs.ACR_NAME }}.azurecr.io"
-          docker build -t "$SERVER/upload-app:${{ github.sha }}" -t "$SERVER/upload-app:latest" \
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/upload-app"
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" \
             -f src/upload-app/Dockerfile src/upload-app
-          docker push "$SERVER/upload-app:${{ github.sha }}"
-          docker push "$SERVER/upload-app:latest"
-          # Express environments reject managed-identity registry auth, so use
-          # the ACR admin credentials for image pulls. Mask the password because
-          # it is a registry-wide credential.
-          ACR_USER="$(az acr credential show --name "${{ steps.infra.outputs.ACR_NAME }}" --query username -o tsv)"
-          ACR_PASS="$(az acr credential show --name "${{ steps.infra.outputs.ACR_NAME }}" --query 'passwords[0].value' -o tsv)"
-          echo "::add-mask::$ACR_PASS"
-          az containerapp registry set \
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+          # the package must be PUBLIC, otherwise the Express pull fails the same way
+          docker logout ghcr.io >/dev/null   # check ANONYMOUS pull access below
+          if ! docker manifest inspect "$IMAGE:${{ github.sha }}" >/dev/null 2>&1; then
+            echo "::error::GHCR package '$IMAGE' is private. Make it public once: GitHub -> your profile -> Packages -> upload-app -> Package settings -> Change visibility -> Public. Then re-run this workflow."
+            exit 1
+          fi
+          # drop the old (unusable) ACR registry entry, if one is configured
+          az containerapp registry remove \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \
-            --server "$SERVER" \
-            --username "$ACR_USER" \
-            --password "$ACR_PASS"
+            --server "${{ steps.infra.outputs.ACR_NAME }}.azurecr.io" >/dev/null 2>&1 || true
           az containerapp update \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \
-            --image "$SERVER/upload-app:${{ github.sha }}"
-          echo "Deployed $SERVER/upload-app:${{ github.sha }}"
+            --image "$IMAGE:${{ github.sha }}"
+          echo "Deployed $IMAGE:${{ github.sha }}"
