@@ -196,7 +196,7 @@ uap-clc3-2026/
    - `COSMOS_CONNECTION__accountEndpoint` + `__credential: managedidentity`
    - `APPLICATIONINSIGHTS_CONNECTION_STRING`, `APPLICATIONINSIGHTS_AUTHENTICATION_STRING: Authorization=AAD`
    - RBAC: function identity → Storage Blob Data Owner (storage account), Cosmos DB Built-in Data Contributor (cosmos scope), **Azure AI User** (foundry project).
-7. `containerapp.bicep`: Log Analytics-backed `managedEnvironments`, `Microsoft.ContainerRegistry/registries` (**Basic** — $0.1666/day, the only fixed cost), `containerApps` with system identity, ingress external targetPort 8080, `minReplicas: 0`, `maxReplicas: 3`, 0.25 vCPU/0.5 GiB, image placeholder (`<acr>.azurecr.io/upload-app:latest`), env vars `STORAGE_ACCOUNT_NAME`, `CONTAINER_NAME=imageanalysis`; RBAC: app identity → Storage Blob Data Contributor.
+7. `containerapp.bicep`: Log Analytics-backed `managedEnvironments`, `Microsoft.ContainerRegistry/registries` (**Basic** — $0.1666/day, the only fixed cost), `containerApps` with external ingress targetPort 8080, `minReplicas: 0`, `maxReplicas: 3`, 0.25 vCPU/0.5 GiB, image placeholder (`<acr>.azurecr.io/upload-app:latest`), env vars `STORAGE_ACCOUNT_NAME`, `CONTAINER_NAME=imageanalysis`; ACR admin credentials are configured as an app secret and registry credential because Express doesn't support system-assigned ACR auth.
 - Deploy: `az deployment sub create --template-file infrastructure/main.bicep --location <location>` (same UX as 2025 README; keep the "re-run if role assignment fails" note — AAD propagation delay).
 
 ## WP2 — Upload Container App, `src/upload-app/`
@@ -251,8 +251,7 @@ uap-clc3-2026/
   create/update the Event Grid blob webhook subscription.
 - `containerapp-deploy.yml`: resolves `ACR_NAME`/`CONTAINER_APP_NAME`/identity from the deployment
   outputs, runner-side `docker build` + `docker push` to ACR with `az acr login --expose-token`
-  (works on Basic SKU with the user token), then `az containerapp registry set --identity <identity-resource-id>`
-  and `az containerapp update --image ...`. Bicep assigns AcrPull before app deployment.
+  (works on Basic SKU with the user token), then `az containerapp update --image ...`. Bicep already configures the ACR admin credentials on the app.
   `az acr build` (ACR Tasks) is deliberately NOT used: blocked on Azure for Students
   (`TasksOperationsNotAllowed`) and needs Standard/Premium SKU.
 
