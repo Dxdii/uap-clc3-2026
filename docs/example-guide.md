@@ -164,6 +164,7 @@ flowchart TB
    ```bash
    bash scripts/preflight.sh
    ```
+   yessirski
    Note the printed `RECOMMENDED LOCATION` (call it `$LOC`) and the candidate-region list. If a check can't run automatically, the script prints the equivalent manual step — see **Troubleshooting** below.
    Step 6 of the script also generates and prints your `UPLOAD_TOKEN` once and pushes it (together with `AZURE_CLI_TOKENS`) as repo secrets — see [The upload token (UPLOAD_TOKEN)](#the-upload-token-upload_token).
 5. **Budget alert (free)** — Portal → Cost Management → Budgets → Add, or:
