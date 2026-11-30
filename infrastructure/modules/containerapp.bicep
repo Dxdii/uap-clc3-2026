@@ -22,6 +22,8 @@ param uploadToken string = newGuid()
 var environmentName = 'cae-${nameSuffix}'
 var acrName = 'acr${nameSuffix}'
 var appName = 'ca-upload-${nameSuffix}'
+var identityName = 'id-ca-${nameSuffix}'
+var acrPullRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 
 resource acr 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
   name: acrName
@@ -32,7 +34,7 @@ resource acr 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
   }
   properties: {
     publicNetworkAccess: 'Enabled'
-    adminUserEnabled: false
+    adminUserEnabled: true // Required by the workflow for Express-compatible image pulls.
   }
 }
 
@@ -40,10 +42,6 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   name: environmentName
   location: location
   tags: tags
-  // NOTE: no environment-level `identity` on purpose. Express environments
-  // (e.g. Azure for Students) reject it with
-  // ExpressEnvironmentManagedIdentityNotSupported. ACR pulls use the app's own
-  // system identity instead (see the registry note on the app below).
   properties: {
     appLogsConfiguration: {
       destination: 'log-analytics'
@@ -57,12 +55,32 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   }
 }
 
+resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: identityName
+  location: location
+  tags: tags
+}
+
+resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, appIdentity.id, acrPullRoleId)
+  scope: acr
+  properties: {
+    roleDefinitionId: acrPullRoleId
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 resource app 'Microsoft.App/containerApps@2025-07-01' = {
   name: appName
   location: location
   tags: tags
+  dependsOn: [acrPull]
   identity: {
-    type: 'SystemAssigned' // used by the app code (DefaultAzureCredential) for blob uploads
+    type: 'UserAssigned' // Express environments don't support system-assigned identities
+    userAssignedIdentities: {
+      '${appIdentity.id}': {}
+    }
   }
   properties: {
     environmentId: environment.id
@@ -72,20 +90,20 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
         targetPort: 8080
         transport: 'auto'
       }
+      registries: [
+        {
+          server: acr.properties.loginServer
+          identity: appIdentity.id
+        }
+      ]
       secrets: [
         {
           name: 'upload-token'
           value: uploadToken
         }
       ]
-      // NOTE: no `registries` entry here on purpose. The placeholder image is
-      // public (MCR), and declaring the ACR with identity 'system' would make the
-      // platform mint an ACR token at first-revision time — but AcrPull for the
-      // app identity is only assigned by modules/rbac.bicep AFTER this module
-      // completes (chicken-and-egg -> "Operation expired"). Instead,
-      // containerapp-deploy.yml adds the registry credential together with the
-      // real image (`--registry-server ... --registry-identity system`), by which
-      // time rbac.bicep has granted AcrPull.
+      // The ACR role is assigned before this app resource so that an existing
+      // private image can be pulled during infra redeploys.
     }
     template: {
       containers: [
@@ -102,6 +120,10 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
             {
               name: 'STORAGE_ACCOUNT_NAME'
               value: storageAccountName
+            }
+            {
+              name: 'AZURE_CLIENT_ID'
+              value: appIdentity.properties.clientId
             }
             {
               name: 'CONTAINER_NAME'
@@ -128,7 +150,8 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
 
 output name string = app.name
 output fqdn string = app.properties.configuration.ingress.fqdn
-output principalId string = app.identity.principalId
+output principalId string = appIdentity.properties.principalId
+output identityResourceId string = appIdentity.id
 output acrId string = acr.id
 output acrName string = acr.name
 output acrLoginServer string = acr.properties.loginServer

@@ -37,8 +37,27 @@ jobs:
         env:
           AZURE_CLI_TOKENS: ${{ secrets.AZURE_CLI_TOKENS }}
         run: |
+          set -euo pipefail
+          if [ -z "$AZURE_CLI_TOKENS" ]; then
+            echo "::error::AZURE_CLI_TOKENS is empty. Run scripts/preflight.sh to refresh the repository secret."
+            exit 1
+          fi
+          TOKEN_ARCHIVE="$(mktemp)"
+          TOKEN_FILES="$(mktemp)"
+          trap 'rm -f "$TOKEN_ARCHIVE" "$TOKEN_FILES"' EXIT
+          if ! printf '%s' "$AZURE_CLI_TOKENS" | base64 --decode > "$TOKEN_ARCHIVE" \
+             || ! tar -tzf "$TOKEN_ARCHIVE" > "$TOKEN_FILES"; then
+            echo "::error::AZURE_CLI_TOKENS is not a complete base64-encoded gzip tar. Re-run scripts/preflight.sh to refresh the secret."
+            exit 1
+          fi
+          if ! grep -Fxq azureProfile.json "$TOKEN_FILES" \
+             || ! grep -Eq '^(msal_token_cache|accessTokens)\.json$' "$TOKEN_FILES" \
+             || awk '$0 !~ /^(azureProfile\.json|msal_token_cache\.json|accessTokens\.json)$/ { invalid=1 } END { exit !invalid }' "$TOKEN_FILES"; then
+            echo "::error::AZURE_CLI_TOKENS archive is missing required Azure CLI files or contains unexpected paths. Re-run scripts/preflight.sh."
+            exit 1
+          fi
           mkdir -p "$HOME/.azure"
-          echo "$AZURE_CLI_TOKENS" | base64 -d | tar -xz -C "$HOME/.azure"
+          tar -xzf "$TOKEN_ARCHIVE" -C "$HOME/.azure"
           az account set --subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}"
           az account show --query "{name:name, id:id, user:user.name}" -o json
 

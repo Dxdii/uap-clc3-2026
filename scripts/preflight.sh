@@ -39,9 +39,10 @@
 set -uo pipefail
 
 MODEL_FAMILY="gpt-5-mini"          # model we deploy in the Foundry project
+PREFERRED_REGION="spaincentral"    # user's requested region; used only when all checks pass
 POLICY_DEF_ID="/providers/Microsoft.Authorization/policyDefinitions/e56962a6-4747-49cd-b67b-bf8b01975c4c"
 # regions we probe for model quota first (EU first, then common student regions)
-QUOTA_PROBE_ORDER="swedencentral francecentral westeurope northeurope germanywestcentral uksouth eastus2 eastus australiaeast westus westus3"
+QUOTA_PROBE_ORDER="spaincentral swedencentral francecentral westeurope northeurope germanywestcentral uksouth eastus2 eastus australiaeast westus westus3"
 
 info()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
@@ -127,7 +128,7 @@ az account list-locations --query "[].{name: name, displayName: displayName}" -o
 # 'az provider show' region lists are only complete once the RP is registered.
 # Registration is async -> register everything first, then wait for 'Registered'.
 info "Step 0b: registering required resource providers (Cognitive Services is NOT pre-registered on Azure for Students) ..."
-REQUIRED_RPS="Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid Microsoft.Insights Microsoft.OperationalInsights Microsoft.Resources Microsoft.Storage Microsoft.Web"
+REQUIRED_RPS="Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid Microsoft.Insights Microsoft.ManagedIdentity Microsoft.OperationalInsights Microsoft.Resources Microsoft.Storage Microsoft.Web"
 for rp in $REQUIRED_RPS; do
   state="$(az provider show --namespace "$rp" --query registrationState -o tsv 2>/dev/null || echo Unknown)"
   if [ "$state" = "Registered" ]; then
@@ -161,38 +162,55 @@ else
 fi
 
 # --- 1. allowed regions from Azure Policy ------------------------------------
+# Include inherited management-group assignments; otherwise the script could
+# recommend a region that Azure later rejects during resource deployment.
 # POLICY_STATE: restricted = policy list read | none = no such assignment (verified)
 #               unknown   = discovery FAILED -> must not claim "all regions allowed"
 info "Step 1: reading 'Allowed resource deployment regions' policy assignment ..."
 ALLOWED="$TMPD/allowed.txt"; : > "$ALLOWED"
 POLICY_STATE="unknown"
-if az policy assignment list --scope "/subscriptions/$SUB" -o json > "$TMPD/assignments.json" 2>"$TMPD/assignments.err"; then
+if az policy assignment list --scope "/subscriptions/$SUB" --disable-scope-strict-match -o json > "$TMPD/assignments.json" 2>"$TMPD/assignments.err"; then
   # tolerate both response shapes: fields under .properties (list) or top-level
-  jq -r --arg def "$POLICY_DEF_ID" '
-    .[] | . as $a
-    | select((($a.properties.policyDefinitionId // $a.policyDefinitionId // "") == $def)
+  if jq --arg policy_id "$POLICY_DEF_ID" --arg sub "$SUB" '
+    [.[] | . as $a
+    | ($a.properties.scope // $a.scope //
+       (try ($a.id | capture("^(?<scope>.*)/providers/Microsoft.Authorization/policyAssignments/[^/]+$").scope) catch "")) as $scope
+    | select($scope == "/" or $scope == ("/subscriptions/" + $sub)
+             or ($scope | startswith("/providers/Microsoft.Management/managementGroups/")))
+    | select((($a.properties.policyDefinitionId // $a.policyDefinitionId // "") == $policy_id)
              or ((($a.properties.displayName // $a.displayName // "") | test("allowed (resource deployment )?regions|allowed locations"; "i"))))
-    | ($a.name // empty)' "$TMPD/assignments.json" > "$TMPD/assignment_names.txt" 2>/dev/null || true
+    ]' "$TMPD/assignments.json" > "$TMPD/matching_assignments.json" 2>/dev/null; then
+    MATCH_PARSE_FAIL=0
+  else
+    MATCH_PARSE_FAIL=1
+    printf '[]\n' > "$TMPD/matching_assignments.json"
+    warn "could not parse policy assignments; allowed regions are unverified."
+  fi
   # Azure enforces ALL matching allowed-location assignments together, so the
-  # effective allowed set is the INTERSECTION across assignments (not a union).
-  n=0; READ_FAIL=0
-  while read -r aname; do
-    [ -z "$aname" ] && continue
-    n=$((n+1))
-    if az policy assignment show --name "$aname" --scope "/subscriptions/$SUB" -o json 2>/dev/null \
-       | jq -r '(.properties.parameters // .parameters // {})
-                  | (.listOfAllowedLocations.value // .allowedLocations.value // .listOfAllowedLocation.value // empty)
-                  | .[]?' 2>/dev/null > "$TMPD/policy_$n.txt" && [ -s "$TMPD/policy_$n.txt" ]; then
-      :
-    else
-      READ_FAIL=1
-    fi
-  done < "$TMPD/assignment_names.txt"
-  if [ "$n" -gt 0 ] && [ "$READ_FAIL" = "0" ]; then
+  # effective allowed set is the INTERSECTION across direct and inherited assignments.
+  n="$(jq 'length' "$TMPD/matching_assignments.json")"
+  READ_FAIL=0
+  if [ "$n" -gt 0 ]; then
+    for i in $(seq 0 "$((n - 1))"); do
+      if jq -r --argjson i "$i" '
+           .[$i] | (.properties.parameters // .parameters // {})
+           | (.listOfAllowedLocations.value // .allowedLocations.value // .listOfAllowedLocation.value // empty)
+           | .[]?' "$TMPD/matching_assignments.json" > "$TMPD/policy_$i.txt" 2>/dev/null \
+         && [ -s "$TMPD/policy_$i.txt" ]; then
+        :
+      else
+        READ_FAIL=1
+      fi
+    done
+  fi
+  if [ "$MATCH_PARSE_FAIL" = "1" ]; then
+    POLICY_STATE="unknown"
+  elif [ "$n" -gt 0 ] && [ "$READ_FAIL" = "0" ]; then
     first=1
-    for i in $(seq 1 "$n"); do
+    for i in $(seq 0 "$((n - 1))"); do
       if [ "$first" = "1" ]; then
-        cp "$TMPD/policy_$i.txt" "$ALLOWED"; first=0
+        cp "$TMPD/policy_$i.txt" "$ALLOWED"
+        first=0
       else
         comm -12 <(sort -u "$ALLOWED") <(sort -u "$TMPD/policy_$i.txt") > "$TMPD/allowed_new.txt"
         mv "$TMPD/allowed_new.txt" "$ALLOWED"
@@ -203,7 +221,7 @@ if az policy assignment list --scope "/subscriptions/$SUB" -o json > "$TMPD/assi
   elif [ "$n" -gt 0 ]; then
     POLICY_STATE="unknown" # assignment(s) exist but at least one could not be read
   else
-    POLICY_STATE="none"    # verified: no allowed-regions assignment at subscription scope
+    POLICY_STATE="none"    # verified: no direct or inherited assignment
   fi
 else
   warn "could not list policy assignments: $(head -c 200 "$TMPD/assignments.err")"
@@ -214,10 +232,10 @@ if [ "$POLICY_STATE" = "restricted" ]; then
 else
   jq -r '.[].name' "$TMPD/locations.json" > "$ALLOWED"
   if [ "$POLICY_STATE" = "none" ]; then
-    info "no allowed-regions policy assignment found at subscription scope -> ALL regions are allowed for this subscription."
+    info "no allowed-regions policy assignment found at subscription or inherited scopes -> ALL regions are allowed for this subscription."
   else
     warn "allowed-regions policy could NOT be verified -> all regions are used as candidates, but this is UNVERIFIED."
-    manual "Confirm your allowed regions manually BEFORE deploying: portal -> Subscriptions -> your subscription -> Policies -> Assignments -> open 'Allowed resource deployment regions' -> read listOfAllowedLocations. See scripts/README.md section 1."
+    manual "Confirm effective allowed regions manually BEFORE deploying, including inherited assignments: portal -> Subscriptions -> your subscription -> Policies -> Assignments -> open 'Allowed resource deployment regions' -> read listOfAllowedLocations. See scripts/README.md section 1."
   fi
 fi
 
@@ -331,17 +349,27 @@ info "================= PRE-FLIGHT RESULT ================="
 printf '%-22s %-10s %-8s %-11s %s\n' "REGION" "LIMIT(KTPM)" "USED" "REMAINING" "STATUS"
 while IFS=$'\t' read -r r l u rem st; do printf '%-22s %-10s %-8s %-11s %s\n' "$r" "$l" "$u" "$rem" "$st"; done < "$TMPD/quota.tsv"
 
-# recommend the OK region with the most REMAINING GlobalStandard quota
-RECOMMENDED="$(awk -F'\t' '$5=="OK" {print $4 "\t" $1}' "$TMPD/quota.tsv" | sort -s -nr | head -1 | cut -f2)"
+# Prefer the requested region when it is an allowed, supported candidate with
+# remaining quota; otherwise use the candidate with the most remaining quota.
+PREFERRED_OK="$(awk -F'\t' -v preferred="$PREFERRED_REGION" '$1==preferred && $5=="OK" {print $1}' "$TMPD/quota.tsv")"
+if [ -n "$PREFERRED_OK" ]; then
+  RECOMMENDED="$PREFERRED_OK"
+else
+  RECOMMENDED="$(awk -F'\t' '$5=="OK" {print $4 "\t" $1}' "$TMPD/quota.tsv" | sort -s -nr | head -1 | cut -f2)"
+fi
 if [ -z "$RECOMMENDED" ]; then
   # do NOT print a deployment recommendation — deploying the model would fail
   # and can leave billable resources behind on a zero-quota student subscription
   err "no candidate region has remaining $MODEL_FAMILY GlobalStandard quota > 0 — DO NOT DEPLOY yet."
   manual "Request a quota increase (Foundry portal https://ai.azure.com -> Management center -> Quota -> Request increase; on Azure for Students approval is NOT guaranteed) or pick a region where the Quota page shows remaining > 0 TPM. See scripts/README.md section 3."
+  info "GitHub repo variables were not updated because no deployable region could be recommended."
   info "======================================================="
   exit 3
 fi
 printf '\nRECOMMENDED LOCATION: %s\n' "$RECOMMENDED"
+if [ "$RECOMMENDED" != "$PREFERRED_REGION" ]; then
+  info "Preferred region $PREFERRED_REGION is not an eligible candidate with remaining quota; selected $RECOMMENDED instead."
+fi
 info "The DEPLOY ENVIRONMENT section at the end of this output prints ready-to-copy export commands and the full 'az deployment sub create' command for this location."
 info "If the deployment fails midway: FIRST delete the partial resource group (az group delete --name <rgName> --yes), THEN re-run with a NEW deployment name (--name clc3-2026-r2) — a resource group's location is immutable, so retrying in another region also needs a fresh rgName."
 info "If Container Apps environment creation fails with AKSCapacityHeavyUsage, re-run with the next OK region from the table above (fresh rgName + deployment name)."
@@ -393,9 +421,20 @@ else
     if [ "${#FILES[@]}" -lt 2 ] || ! printf '%s\n' "${FILES[@]}" | grep -qE 'msal_token_cache|accessTokens'; then
       err "Step 6: no az token store found in $AZHOME (need azureProfile.json plus msal_token_cache.json or accessTokens.json). Run 'az login' first, then re-run this script."
     else
-      B64="$(tar -czf - -C "$AZHOME" "${FILES[@]}" | base64 | tr -d '\n')"
-      gh secret set AZURE_CLI_TOKENS --repo "$REPO" --body "$B64" \
-        && info "secret AZURE_CLI_TOKENS set (az CLI token store; refresh by re-running this script — the refresh token lasts ~90 days)"
+      if tar -czf "$TMPD/azure-cli-tokens.tar.gz" -C "$AZHOME" "${FILES[@]}" \
+         && tar -tzf "$TMPD/azure-cli-tokens.tar.gz" >/dev/null \
+         && base64 < "$TMPD/azure-cli-tokens.tar.gz" | tr -d '\n' > "$TMPD/azure-cli-tokens.b64"; then
+        TOKEN_SECRET_SIZE="$(wc -c < "$TMPD/azure-cli-tokens.b64")"
+        if [ "$TOKEN_SECRET_SIZE" -gt 49152 ]; then
+          err "Step 6: compressed AZURE_CLI_TOKENS exceeds GitHub's 48 KB secret limit ($TOKEN_SECRET_SIZE bytes). Refresh/login to Azure to reduce the token cache, or use a different CI authentication method."
+        elif gh secret set AZURE_CLI_TOKENS --repo "$REPO" < "$TMPD/azure-cli-tokens.b64"; then
+          info "secret AZURE_CLI_TOKENS set (validated base64 gzip archive; refresh by re-running this script — the refresh token lasts ~90 days)"
+        else
+          err "could not set repository secret AZURE_CLI_TOKENS in $REPO; verify gh has permission to manage Actions secrets."
+        fi
+      else
+        err "Step 6: could not create a valid compressed Azure CLI token archive in $TMPD; check the files in $AZHOME and run 'az login' again."
+      fi
     fi
 
     # --- upload token: set once, keep stable across CI redeploys ---
@@ -408,12 +447,27 @@ else
     fi
 
     # --- repo variables consumed by the workflows ---
-    gh variable set AZURE_SUBSCRIPTION_ID --repo "$REPO" --body "$SUB"      && \
-    gh variable set AZURE_TENANT_ID       --repo "$REPO" --body "$TENANT"   && \
-    gh variable set RESOURCE_GROUP        --repo "$REPO" --body "$RG_NAME"  && \
-    gh variable set LOCATION              --repo "$REPO" --body "$LOC"      && \
-    gh variable set DEPLOYMENT_NAME       --repo "$REPO" --body "clc3-2026" \
-      && info "variables set: AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, RESOURCE_GROUP=$RG_NAME, LOCATION=$LOC, DEPLOYMENT_NAME=clc3-2026"
+    VARIABLE_FAILURES=()
+    set_repo_variable() {
+      local name="$1" value="$2"
+      if gh variable set "$name" --repo "$REPO" --body "$value"; then
+        info "repository variable set: $name"
+      else
+        err "could not set repository variable $name in $REPO"
+        VARIABLE_FAILURES+=("$name")
+      fi
+    }
+    set_repo_variable AZURE_SUBSCRIPTION_ID "$SUB"
+    set_repo_variable AZURE_TENANT_ID "$TENANT"
+    set_repo_variable RESOURCE_GROUP "$RG_NAME"
+    set_repo_variable LOCATION "$LOC"
+    set_repo_variable DEPLOYMENT_NAME "clc3-2026"
+    if [ "${#VARIABLE_FAILURES[@]}" -eq 0 ]; then
+      info "all repository variables set for $REPO (RESOURCE_GROUP=$RG_NAME, LOCATION=$LOC)"
+    else
+      err "repository variables not set: ${VARIABLE_FAILURES[*]}"
+      manual "Confirm origin points to the intended repository and that gh auth status uses an account with permission to manage Actions variables there. Then re-run scripts/preflight.sh."
+    fi
     info "The deploy workflows resolve the resource names (function app, storage, ACR, container app, image container) directly from the Azure deployment outputs (az deployment sub show) — no extra repo variables needed."
 
     info "SECURITY: AZURE_CLI_TOKENS carries YOUR credentials (Owner on your own subscription). Keep the fork PRIVATE and give write access only to yourself — anyone with write access to the repo can read secrets through a workflow. GitHub masks the value in logs."

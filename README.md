@@ -218,10 +218,10 @@ TOKEN=$(az acr login --name "$ACR" --expose-token --query accessToken -o tsv)
 echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
 docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
 docker push "$SERVER/upload-app:latest"
-# the Bicep template deliberately has no ACR registry entry on the container app (AcrPull is
-# only assigned after the app exists — declaring it in Bicep deadlocks). Add it once manually:
+IDENTITY=$(az deployment sub show --name clc3-2026 \
+  --query properties.outputs.containerAppIdentityResourceId.value -o tsv)
 az containerapp registry set --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
-  --server "$SERVER" --identity system
+  --server "$SERVER" --identity "$IDENTITY"
 az containerapp update --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
   --image "$SERVER/upload-app:latest"
 ```
@@ -266,30 +266,34 @@ settings for storage, Event Grid, Cosmos DB, ACR, the Foundry account and the fu
 Open **portal → Log Analytics workspaces → `log-<suffix>` → Logs** and try:
 
 ```kusto
+let NameSuffix = "<suffix-from-container-app-name>";
 let Start = ago(1h);
-let End   = now();
+let End = now();
 union withsource=SourceTable
 (
     ContainerAppConsoleLogs_CL
     | where TimeGenerated between (Start .. End)
-    | where ContainerAppName_s == "ca-upload-kjqsqlrmoxvqs"
+    | where ContainerAppName_s == strcat("ca-upload-", NameSuffix)
     | where Log_s has "POST /upload"
-    | project TimeGenerated, Stage="1. upload app", Operation="POST /upload", ResultCode="", Details=Log_s
+    | project TimeGenerated, Stage="1. upload app", Operation="POST /upload",
+              ResultCode="", Details=Log_s
 ),
 (
     StorageBlobLogs
     | where TimeGenerated between (Start .. End)
-    | where AccountName == "stkjqsqlrmoxvqs"
-    | where Uri has "imageanalysis/test.jpeg"
+    | where AccountName == strcat("st", NameSuffix)
+    | where Uri has "/imageanalysis/"
     | where OperationName in~ ("PutBlob", "GetBlobProperties", "GetBlob")
-    | project TimeGenerated, Stage="2. blob storage", Operation=OperationName, ResultCode=StatusCode,
+    | project TimeGenerated, Stage="2. blob storage", Operation=tostring(OperationName),
+              ResultCode=tostring(StatusCode),
               Details=strcat(Uri, " | CallerIp=", CallerIpAddress, " | ObjectKey=", ObjectKey)
 ),
 (
     AppTraces
     | where TimeGenerated between (Start .. End)
     | where Message has_any ("New blob detected(EventGrid)", "AnalyzeImage triggered", "Wrote Cosmos document")
-    | project TimeGenerated, Stage="3. function / analyzer", Operation=OperationName, ResultCode="", Details=Message
+    | project TimeGenerated, Stage="3. function / analyzer", Operation=tostring(OperationName),
+              ResultCode="", Details=Message
 ),
 (
     AzureDiagnostics
@@ -298,7 +302,8 @@ union withsource=SourceTable
     | where Category =~ "DataPlaneRequests"
     | where requestResourceId_s has "/dbs/ImageAnalysis/colls/results"
     | where OperationName in ("Read", "Create")
-    | project TimeGenerated, Stage="4. cosmos db", Operation=OperationName, ResultCode=statusCode_s,
+    | project TimeGenerated, Stage="4. cosmos db", Operation=tostring(OperationName),
+              ResultCode=tostring(statusCode_s),
               Details=strcat(requestResourceType_s, " ", requestResourceId_s, " | charge=", requestCharge_s)
 )
 | project TimeGenerated, Stage, SourceTable, Operation, ResultCode, Details
@@ -329,6 +334,11 @@ The workflows in `.github/workflows/` deploy infra, function and container app o
   (`az acr build` is not used: ACR Tasks are blocked on student subscriptions), then updates the Container App.
 * `function-deploy.yml` — `func azure functionapp publish --build local` (Flex has no remote build) and
   creates/updates the Event Grid blob webhook subscription.
+
+The container-app workflow sets the ACR admin credentials on the app for private image pulls because
+managed-identity registry authentication is not supported by the target Express environment. The
+workflow retrieves the password during deployment and masks it in Actions logs. Keep repository access
+restricted: the ACR admin credential grants registry-wide access.
 
 **Authentication:** students cannot create service principals in the FH OOe tenant (app registration is
 disabled — verified with `az ad app create`: "Insufficient privileges"). Therefore `preflight.sh` step 6

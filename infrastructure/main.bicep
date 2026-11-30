@@ -170,7 +170,6 @@ module rbac 'modules/rbac.bicep' = {
   dependsOn: [rg]
   params: {
     storageAccountName: storage.outputs.storageAccountName
-    acrName: containerApp.outputs.acrName
     appInsightsName: monitoring.outputs.appInsightsName
     foundryAccountName: foundry.outputs.accountName
     foundryProjectName: foundry.outputs.projectName
@@ -226,6 +225,7 @@ output imageContainerName string = storage.outputs.imageContainerName
 output acrLoginServer string = containerApp.outputs.acrLoginServer
 output acrName string = containerApp.outputs.acrName
 output containerAppName string = containerApp.outputs.name
+output containerAppIdentityResourceId string = containerApp.outputs.identityResourceId
 // NOTE: no output for uploadToken — @secure() output values are stripped from
 // deployment history and NOT retrievable afterwards (verified empirically).
 // Students pass the token explicitly at deploy time (see README step 4) or read
