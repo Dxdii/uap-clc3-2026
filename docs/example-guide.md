@@ -28,6 +28,27 @@ your own private fork, practicing the lecture concepts.
 
 ---
 
+## The upload token (`UPLOAD_TOKEN`)
+
+- **Why it exists:** the upload endpoint `POST /upload` on the container app is public — anyone with
+  the ingress FQDN can reach it. The `X-Upload-Token` header is a shared-secret check so that only
+  you can push blobs into *your* storage account. The token reaches the app as the container-app
+  secret `upload-token`, set from the Bicep `uploadToken` parameter
+  (`infrastructure/main.bicep` → `modules/containerapp.bicep`).
+- **Who creates it — not you:** `scripts/preflight.sh` step 6 generates the token **once**
+  (`openssl rand -hex 16`), prints it for your local deploy (Phase 1, step 8), and stores it as the
+  repo secret `UPLOAD_TOKEN` via `gh secret set UPLOAD_TOKEN`. On later runs it keeps an existing
+  secret instead of rotating it. You never need to generate a token yourself.
+- **Why CI never breaks it:** the `infra-deploy` workflow passes that same `UPLOAD_TOKEN` secret as
+  the `uploadToken` parameter on every redeploy, so the token stays stable across CI runs. The one
+  failure mode to know: if you deploy manually with a *self-generated* token and a CI `infra-deploy`
+  run happens afterwards, the CI secret overwrites yours and your saved token returns 401 — read the
+  current value back with
+  `az containerapp secret show --name <containerAppName> --resource-group <rg> --secret-name upload-token --query value -o tsv`
+  and retry (see Phase 3 step 1 and **Troubleshooting**, validation.md E14).
+
+---
+
 # Architecture overview
 
 ## Scenario / use case
@@ -144,6 +165,7 @@ flowchart TB
    bash scripts/preflight.sh
    ```
    Note the printed `RECOMMENDED LOCATION` (call it `$LOC`) and the candidate-region list. If a check can't run automatically, the script prints the equivalent manual step — see **Troubleshooting** below.
+   Step 6 of the script also generates and prints your `UPLOAD_TOKEN` once and pushes it (together with `AZURE_CLI_TOKENS`) as repo secrets — see [The upload token (UPLOAD_TOKEN)](#the-upload-token-upload_token).
 5. **Budget alert (free)** — Portal → Cost Management → Budgets → Add, or:
    ```bash
    SUB=$(az account show --query id -o tsv)

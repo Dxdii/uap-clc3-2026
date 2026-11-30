@@ -112,6 +112,11 @@ cannot be created.
 
 ## 4. Deploy the infrastructure
 
+> `scripts/preflight.sh` ends with a **DEPLOY ENVIRONMENT** section: ready-to-copy commands that set
+> `RG_NAME`, `LOCATION` and `UPLOAD_TOKEN` — `export` for Linux/macOS/Git Bash/WSL, `set` for cmd.exe,
+> `$env:` for PowerShell — each followed by the matching `az deployment sub create` command. Use those
+> instead of the placeholders in the block below.
+
 ```bash
 # run from the REPO ROOT
 # use the UPLOAD_TOKEN printed by preflight.sh step 6 (it is also stored as the

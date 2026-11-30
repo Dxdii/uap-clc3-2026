@@ -3,6 +3,10 @@
 # preflight.sh — Step 0 of the uap-clc3-2026 exercise.
 #
 # Checks, for the CURRENT Azure subscription:
+#   0. that all resource providers the deployment needs are REGISTERED (Azure
+#      for Students subscriptions do NOT pre-register several of them, most
+#      notably Microsoft.CognitiveServices — an unregistered RP makes the
+#      bicep deployment fail with 'ResourceProviderNotRegistered')
 #   1. which regions the subscription is ALLOWED to deploy to (Azure Policy
 #      "Allowed resource deployment regions" / "Allowed locations")
 #   2. which regions actually offer the services we need (Flex Consumption,
@@ -17,15 +21,18 @@
 #      registrations in the FH OOe tenant — verified: AADSTS65001-style
 #      "Insufficient privileges" from `az ad app create`).
 #
-# Output: a table of candidate regions, a final RECOMMENDED LOCATION line, and
-# (unless --skip-gh) the GitHub secret/variables setup result.
+# Output: a table of candidate regions, a final RECOMMENDED LOCATION line, a
+# DEPLOY ENVIRONMENT section (copy-paste export/set commands + the ready-to-run
+# deploy command, for bash, cmd.exe and PowerShell), and (unless --skip-gh) the
+# GitHub secret/variables setup result.
 #
 # The script is DEFENSIVE on purpose: if a check cannot run (missing role,
 # CLI too old, ...), it prints the equivalent MANUAL step (see
 # scripts/README.md) and continues. It never hard-fails.
 #
 # Requirements: Azure CLI (az), jq, GitHub CLI (gh, authenticated) for step 6.
-# Run inside the devcontainer or any shell with those installed:
+# Run inside the devcontainer or any shell with those installed (on Windows:
+# Git Bash, WSL or the devcontainer — .gitattributes keeps *.sh on LF endings):
 #   bash scripts/preflight.sh            # full run incl. GitHub wiring
 #   bash scripts/preflight.sh --skip-gh  # region/quota checks only
 # =============================================================================
@@ -40,6 +47,53 @@ info()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
 err()   { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*"; }
 manual(){ printf '\033[1;35m[MANUAL]\033[0m %s\n' "$*"; }
+
+# Prints a copy-paste ready "DEPLOY ENVIRONMENT" section: the commands that set
+# RG_NAME / LOCATION / UPLOAD_TOKEN in bash (Linux, macOS, Git Bash, WSL),
+# cmd.exe and PowerShell, each followed by the matching `az deployment sub
+# create` command for that shell.
+# $1 = resource group name, $2 = location, $3 = upload token ("" = generate one)
+print_deploy_env() {
+  local rg="$1" loc="$2" tok="${3:-}"
+  local bar t_bash t_cmd t_ps
+  bar="$(printf '=%.0s' $(seq 1 69))"
+  if [ -n "$tok" ]; then
+    t_bash="export UPLOAD_TOKEN=\"$tok\""
+    t_cmd="set UPLOAD_TOKEN=$tok"
+    t_ps='$env:UPLOAD_TOKEN = "'"$tok"'"'
+  else
+    t_bash='export UPLOAD_TOKEN="$(openssl rand -hex 16)"   # save it: echo "$UPLOAD_TOKEN"; if step 6 already created the UPLOAD_TOKEN repo secret, read that one back instead (see above)'
+    t_cmd='set UPLOAD_TOKEN=<hex>    rem generate one in Git Bash: openssl rand -hex 16'
+    t_ps='$env:UPLOAD_TOKEN = "<hex>"    # generate one in Git Bash: openssl rand -hex 16'
+  fi
+  info "$bar DEPLOY ENVIRONMENT (copy & paste) $bar"
+  info "Run the deploy from the REPO ROOT. Set the variables the deploy command needs:"
+  printf '\n'
+  info "  Linux / macOS / Git Bash / WSL  (bash, zsh):"
+  printf '    export RG_NAME="%s"\n' "$rg"
+  printf '    export LOCATION="%s"\n' "$loc"
+  printf '    %s\n' "$t_bash"
+  printf '    az deployment sub create --name clc3-2026 --location "$LOCATION" \\\n'
+  printf '      --template-file infrastructure/main.bicep \\\n'
+  printf '      --parameters rgName="$RG_NAME" location="$LOCATION" uploadToken="$UPLOAD_TOKEN"\n'
+  printf '\n'
+  info "  Windows Command Prompt (cmd.exe):"
+  printf '    set RG_NAME=%s\n' "$rg"
+  printf '    set LOCATION=%s\n' "$loc"
+  printf '    %s\n' "$t_cmd"
+  printf '    az deployment sub create --name clc3-2026 --location %%LOCATION%% ^\n'
+  printf '      --template-file infrastructure/main.bicep ^\n'
+  printf '      --parameters rgName=%%RG_NAME%% location=%%LOCATION%% uploadToken=%%UPLOAD_TOKEN%%\n'
+  printf '\n'
+  info "  Windows PowerShell:"
+  printf '    $env:RG_NAME = "%s"\n' "$rg"
+  printf '    $env:LOCATION = "%s"\n' "$loc"
+  printf '    %s\n' "$t_ps"
+  printf '    az deployment sub create --name clc3-2026 --location $env:LOCATION `\n'
+  printf '      --template-file infrastructure/main.bicep `\n'
+  printf '      --parameters rgName=$env:RG_NAME location=$env:LOCATION uploadToken=$env:UPLOAD_TOKEN\n'
+  info "$bar"
+}
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || { err "required command '$1' not found"; return 1; }
@@ -65,6 +119,46 @@ info "subscription: $SUBNAME ($SUB)"
 # display-name -> region-name map (provider APIs return display names)
 az account list-locations --query "[].{name: name, displayName: displayName}" -o json > "$TMPD/locations.json" 2>/dev/null \
   || az account list-locations -o json > "$TMPD/locations.json"
+
+# --- 0b. register the resource providers the deployment needs -----------------
+# Azure for Students subscriptions do NOT pre-register all resource providers
+# (most notably Microsoft.CognitiveServices). An unregistered RP makes the
+# bicep deployment fail with 'ResourceProviderNotRegistered', and step 2's
+# 'az provider show' region lists are only complete once the RP is registered.
+# Registration is async -> register everything first, then wait for 'Registered'.
+info "Step 0b: registering required resource providers (Cognitive Services is NOT pre-registered on Azure for Students) ..."
+REQUIRED_RPS="Microsoft.App Microsoft.Authorization Microsoft.CognitiveServices Microsoft.ContainerRegistry Microsoft.DocumentDB Microsoft.EventGrid Microsoft.Insights Microsoft.OperationalInsights Microsoft.Resources Microsoft.Storage Microsoft.Web"
+for rp in $REQUIRED_RPS; do
+  state="$(az provider show --namespace "$rp" --query registrationState -o tsv 2>/dev/null || echo Unknown)"
+  if [ "$state" = "Registered" ]; then
+    info "  $rp: already registered"
+  else
+    info "  $rp: $state -> az provider register ..."
+    if ! az provider register --namespace "$rp" >/dev/null 2>&1; then
+      warn "could not register $rp (needs Contributor or Owner on the subscription — you are Owner on your own student subscription)"
+      manual "Register resource providers: portal -> Subscriptions -> your subscription -> Resource providers -> select the RP -> Register; or CLI: az provider register --namespace $rp. Full list: $REQUIRED_RPS. See scripts/README.md section 0."
+    fi
+  fi
+done
+# wait for registration (async, can take a few minutes) — poll up to ~5 min
+info "waiting for resource provider registration to complete (up to 5 min) ..."
+PENDING_RPS="$REQUIRED_RPS"
+WAITED=0
+while [ -n "$PENDING_RPS" ] && [ "$WAITED" -lt 300 ]; do
+  PENDING_RPS=""
+  for rp in $REQUIRED_RPS; do
+    state="$(az provider show --namespace "$rp" --query registrationState -o tsv 2>/dev/null || echo Unknown)"
+    [ "$state" = "Registered" ] || PENDING_RPS="$PENDING_RPS $rp"
+  done
+  [ -z "$PENDING_RPS" ] && break
+  sleep 10; WAITED=$((WAITED + 10))
+done
+if [ -n "$PENDING_RPS" ]; then
+  warn "still not registered after ~5 min:$PENDING_RPS"
+  manual "Re-check: az provider show --namespace <NS> --query registrationState -o tsv (portal: Subscriptions -> your subscription -> Resource providers). Registration can take longer — wait a few minutes and re-run this script. See scripts/README.md section 0."
+else
+  info "all required resource providers are Registered."
+fi
 
 # --- 1. allowed regions from Azure Policy ------------------------------------
 # POLICY_STATE: restricted = policy list read | none = no such assignment (verified)
@@ -248,7 +342,7 @@ if [ -z "$RECOMMENDED" ]; then
   exit 3
 fi
 printf '\nRECOMMENDED LOCATION: %s\n' "$RECOMMENDED"
-info "Use this value as the 'location' parameter of: az deployment sub create --template-file infrastructure/main.bicep --location $RECOMMENDED --parameters location=$RECOMMENDED rgName=rg-clc3-<lastname> --name clc3-2026"
+info "The DEPLOY ENVIRONMENT section at the end of this output prints ready-to-copy export commands and the full 'az deployment sub create' command for this location."
 info "If the deployment fails midway: FIRST delete the partial resource group (az group delete --name <rgName> --yes), THEN re-run with a NEW deployment name (--name clc3-2026-r2) — a resource group's location is immutable, so retrying in another region also needs a fresh rgName."
 info "If Container Apps environment creation fails with AKSCapacityHeavyUsage, re-run with the next OK region from the table above (fresh rgName + deployment name)."
 info "======================================================="
@@ -263,10 +357,13 @@ for a in "$@"; do [ "$a" = "--skip-gh" ] && SKIP_GH=1; done
 
 if [ "$SKIP_GH" = "1" ]; then
   info "Step 6: skipped (--skip-gh). Manual GitHub wiring: scripts/README.md section 6."
+  print_deploy_env "${RG_NAME:-rg-clc3-$USER}" "$RECOMMENDED" ""
 elif ! command -v gh >/dev/null 2>&1; then
   warn "Step 6: GitHub CLI (gh) not found — install https://cli.github.com, run 'gh auth login', then re-run this script. Manual steps: scripts/README.md section 6."
+  print_deploy_env "${RG_NAME:-rg-clc3-$USER}" "$RECOMMENDED" ""
 elif ! gh auth status >/dev/null 2>&1; then
   warn "Step 6: gh is not authenticated — run 'gh auth login' (device code) and re-run this script. Manual steps: scripts/README.md section 6."
+  print_deploy_env "${RG_NAME:-rg-clc3-$USER}" "$RECOMMENDED" ""
 else
   info "Step 6: wiring GitHub Actions in your fork (repo secret + variables) ..."
   REMOTE="$(git remote get-url origin 2>/dev/null || true)"
@@ -274,6 +371,7 @@ else
   REPO="$(printf '%s' "$REMOTE" | sed -E 's#^.*github\.com[/:]##; s#\.git$##')"
   if [ -z "$REMOTE" ] || ! printf '%s' "$REPO" | grep -qxE '[^/]+/[^/]+'; then
     warn "Step 6: origin remote is not a GitHub repo ('$REMOTE'). Point origin at YOUR fork (git remote set-url origin <fork-url>) and re-run, or do the manual steps in scripts/README.md section 6."
+    print_deploy_env "${RG_NAME:-rg-clc3-$USER}" "${LOCATION:-$RECOMMENDED}" ""
   else
     info "GitHub repo: $REPO"
     RG_NAME="${RG_NAME:-}"
@@ -319,8 +417,8 @@ else
     info "The deploy workflows resolve the resource names (function app, storage, ACR, container app, image container) directly from the Azure deployment outputs (az deployment sub show) — no extra repo variables needed."
 
     info "SECURITY: AZURE_CLI_TOKENS carries YOUR credentials (Owner on your own subscription). Keep the fork PRIVATE and give write access only to yourself — anyone with write access to the repo can read secrets through a workflow. GitHub masks the value in logs."
-    info "Next: README step 4 — deploy the infra:"
-    info "  az deployment sub create --name clc3-2026 --location $LOC --template-file infrastructure/main.bicep --parameters rgName=$RG_NAME location=$LOC uploadToken=<your UPLOAD_TOKEN>"
+    info "Next: README step 4 — deploy the infra with the DEPLOY ENVIRONMENT section printed below"
     info "(or just push to main of your fork and let the infra-deploy workflow run)"
+    print_deploy_env "$RG_NAME" "$LOC" "${UPLOAD_TOKEN:-}"
   fi
 fi
