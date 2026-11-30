@@ -1,5 +1,5 @@
 # Builds the upload app image on the runner, pushes it to GitHub Container
-# Registry (public package ghcr.io/<owner>/upload-app) and updates the Container
+# Registry (public package ghcr.io/<owner>/<repo>/upload-app) and updates the Container
 # App to the new image. (Express environments cannot pull from the private ACR.)
 #
 # NOTE: `az acr build` (ACR Tasks) is NOT used on purpose — ACR Tasks are
@@ -109,7 +109,9 @@ jobs:
       - name: Build and push image, update container app
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/upload-app"
+          # repo-scoped name: a package "upload-app" already exists under this account
+          # (not linked to this repo -> GITHUB_TOKEN push is "denied")
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/upload-app"
           docker build \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" \
@@ -119,7 +121,7 @@ jobs:
           # the package must be PUBLIC, otherwise the Express pull fails the same way
           docker logout ghcr.io >/dev/null   # check ANONYMOUS pull access below
           if ! docker manifest inspect "$IMAGE:${{ github.sha }}" >/dev/null 2>&1; then
-            echo "::error::GHCR package '$IMAGE' is private. Make it public once: GitHub -> your profile -> Packages -> upload-app -> Package settings -> Change visibility -> Public. Then re-run this workflow."
+            echo "::error::GHCR package '$IMAGE' is private. Make it public once: GitHub -> your profile -> Packages -> uap-clc3-2026/upload-app -> Package settings -> Change visibility -> Public. Then re-run this workflow."
             exit 1
           fi
           # drop the old (unusable) ACR registry entry, if one is configured
