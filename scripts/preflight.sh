@@ -420,9 +420,18 @@ else
     if [ "${#FILES[@]}" -lt 2 ] || ! printf '%s\n' "${FILES[@]}" | grep -qE 'msal_token_cache|accessTokens'; then
       err "Step 6: no az token store found in $AZHOME (need azureProfile.json plus msal_token_cache.json or accessTokens.json). Run 'az login' first, then re-run this script."
     else
-      B64="$(tar -czf - -C "$AZHOME" "${FILES[@]}" | base64 | tr -d '\n')"
-      gh secret set AZURE_CLI_TOKENS --repo "$REPO" --body "$B64" \
-        && info "secret AZURE_CLI_TOKENS set (az CLI token store; refresh by re-running this script — the refresh token lasts ~90 days)"
+      if tar -czf "$TMPD/azure-cli-tokens.tar.gz" -C "$AZHOME" "${FILES[@]}" \
+         && tar -tzf "$TMPD/azure-cli-tokens.tar.gz" >/dev/null \
+         && base64 < "$TMPD/azure-cli-tokens.tar.gz" | tr -d '\n' > "$TMPD/azure-cli-tokens.b64"; then
+        TOKEN_SECRET_SIZE="$(wc -c < "$TMPD/azure-cli-tokens.b64")"
+        if [ "$TOKEN_SECRET_SIZE" -gt 49152 ]; then
+          err "Step 6: compressed AZURE_CLI_TOKENS exceeds GitHub's 48 KB secret limit ($TOKEN_SECRET_SIZE bytes). Refresh/login to Azure to reduce the token cache, or use a different CI authentication method."
+        elif gh secret set AZURE_CLI_TOKENS --repo "$REPO" --body-file "$TMPD/azure-cli-tokens.b64"; then
+          info "secret AZURE_CLI_TOKENS set (validated base64 gzip archive; refresh by re-running this script — the refresh token lasts ~90 days)"
+        fi
+      else
+        err "Step 6: could not create a valid compressed Azure CLI token archive in $TMPD; check the files in $AZHOME and run 'az login' again."
+      fi
     fi
 
     # --- upload token: set once, keep stable across CI redeploys ---
