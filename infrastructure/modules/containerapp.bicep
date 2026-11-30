@@ -40,9 +40,6 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   name: environmentName
   location: location
   tags: tags
-  identity: {
-    type: 'SystemAssigned' // used by the platform to pull images from ACR
-  }
   properties: {
     appLogsConfiguration: {
       destination: 'log-analytics'

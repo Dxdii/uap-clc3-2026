@@ -56,21 +56,28 @@ regions. The set is **different per student subscription**.
   **Policies** → **Assignments** → open the assignment named
   **"Allowed resource deployment regions"** (or "Allowed locations") → under
   **Parameters** read `listOfAllowedLocations` — that list is your allowed
-  region set. If there is no such assignment, all regions are allowed.
+  region set. Check assignments inherited from the tenant or management group
+  too; an inherited policy still applies to your subscription.
 - **CLI:**
   ```bash
   SUB=$(az account show --query id -o tsv)
-  az policy assignment list --scope "/subscriptions/$SUB" -o json \
-    | jq -r '.[] | . as $a
-             | select((($a.properties.policyDefinitionId // $a.policyDefinitionId // "") == "/providers/Microsoft.Authorization/policyDefinitions/e56962a6-4747-49cd-b67b-bf8b01975c4c")
-                      or ((($a.properties.displayName // $a.displayName // "") | test("allowed"; "i"))))
-             | ($a.name // empty)'
-  # then, per assignment name (note: if SEVERAL assignments match, the effective
-  # allowed set is the INTERSECTION of all their location lists):
-  az policy assignment show --name <name> --scope "/subscriptions/$SUB" -o json \
-    | jq -r '(.properties.parameters // .parameters // {})
-             | (.listOfAllowedLocations.value // .allowedLocations.value // .listOfAllowedLocation.value // empty) | .[]?'
+  az policy assignment list --scope "/subscriptions/$SUB" --disable-scope-strict-match -o json \
+    | jq -r --arg sub "$SUB" --arg policy_id "/providers/Microsoft.Authorization/policyDefinitions/e56962a6-4747-49cd-b67b-bf8b01975c4c" '
+      .[] | . as $a
+      | ($a.properties.scope // $a.scope //
+         (try ($a.id | capture("^(?<scope>.*)/providers/Microsoft.Authorization/policyAssignments/[^/]+$").scope) catch "")) as $scope
+      | select($scope == "/" or $scope == ("/subscriptions/" + $sub)
+               or ($scope | startswith("/providers/Microsoft.Management/managementGroups/")))
+      | select((($a.properties.policyDefinitionId // $a.policyDefinitionId // "") == $policy_id)
+               or ((($a.properties.displayName // $a.displayName // "") | test("allowed"; "i"))))
+      | (.properties.parameters // .parameters // {})
+      | (.listOfAllowedLocations.value // .allowedLocations.value // .listOfAllowedLocation.value // empty) | .[]?'
   ```
+  If several direct or inherited assignments match, Azure enforces their
+  intersection. The CLI flag also returns child-scope assignments; the filter
+  above ignores those because they do not apply to a new resource group.
+  If no assignment is found, confirm in the portal that no inherited
+  assignment applies before assuming all regions are available.
 
 ## 2. Which of those regions actually offer the services we need?
 
@@ -130,7 +137,9 @@ informational only.)
 ## 5. Pick the location and continue
 
 Choose one region that is in your allowed list AND supports all services AND has
-gpt-5-mini quota > 0. Use it as the single `location` for the whole deployment:
+gpt-5-mini quota > 0. The preflight script prefers `spaincentral` when it passes
+all checks; otherwise it recommends the eligible region with the most remaining
+quota. Use the recommended region as the single `location` for the whole deployment:
 
 ```bash
 az deployment sub create --template-file infrastructure/main.bicep \
