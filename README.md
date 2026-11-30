@@ -218,13 +218,7 @@ TOKEN=$(az acr login --name "$ACR" --expose-token --query accessToken -o tsv)
 echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
 docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
 docker push "$SERVER/upload-app:latest"
-# the Bicep template deliberately has no ACR registry entry on the container app (AcrPull is
-# only assigned after the app exists — declaring it in Bicep deadlocks). Express requires a
-# user-assigned identity for both image pulls and runtime access:
-IDENTITY=$(az deployment sub show --name clc3-2026 \
-  --query properties.outputs.containerAppIdentityResourceId.value -o tsv)
-az containerapp registry set --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
-  --server "$SERVER" --identity "$IDENTITY"
+# Bicep has already configured ACR image pulls with the app's user-assigned identity.
 az containerapp update --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
   --image "$SERVER/upload-app:latest"
 ```

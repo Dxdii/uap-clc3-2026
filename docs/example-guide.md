@@ -231,7 +231,7 @@ flowchart LR
   subgraph actions["GitHub Actions (ubuntu-latest)"]
     login["Login step: decode AZURE_CLI_TOKENS<br/>into $HOME/.azure, az account set"]
     infra["infra-deploy.yml<br/>az deployment sub create (Bicep, subscription scope)"]
-    caDeploy["containerapp-deploy.yml<br/>docker build + push to ACR (runner-side),<br/>az containerapp registry set + update"]
+    caDeploy["containerapp-deploy.yml<br/>docker build + push to ACR (runner-side),<br/>update image (Bicep configures UAMI pull)"]
     fnDeploy["function-deploy.yml<br/>func publish --python --build local,<br/>Event Grid webhook subscription"]
   end
 
@@ -294,7 +294,7 @@ flowchart LR
    > ```
 
 5. > [!NOTE]
-   > **Optional — manual container app deploy** (not required: the `containerapp-deploy` workflow already built the image on the runner, pushed it to your ACR, ran `registry set`, and updated the app). Run this to see the runner-side build done locally on your machine ([README step 6](../README.md#6-deploy-the-upload-container-app)):
+   > **Optional — manual container app deploy** (not required: the `containerapp-deploy` workflow already built the image on the runner, pushed it to your ACR, and updated the app). Run this to see the runner-side build done locally on your machine ([README step 6](../README.md#6-deploy-the-upload-container-app)):
    >
    > ```bash
    > ACR=<acrName>; SERVER=<acrLoginServer>
@@ -302,8 +302,6 @@ flowchart LR
    > echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
    > docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
    > docker push "$SERVER/upload-app:latest"
-   > IDENTITY=$(az deployment sub show --name clc3-2026 --query properties.outputs.containerAppIdentityResourceId.value -o tsv)
-   > az containerapp registry set --name <containerAppName> --resource-group $RG --server "$SERVER" --identity "$IDENTITY"
    > az containerapp update --name <containerAppName> --resource-group $RG --image "$SERVER/upload-app:latest"
    > ```
 
@@ -314,7 +312,7 @@ flowchart LR
 1. Why does the CI build the image on the runner (`docker build`) instead of `az acr build`? Which SKU would ACR Tasks need?
 2. How does the GitHub runner authenticate to Azure without a service principal? What exactly is in the `AZURE_CLI_TOKENS` secret, and why must the fork be private?
 3. How does the runner authenticate to ACR for `docker push`? (`az acr login --expose-token`)
-4. Why must `az containerapp registry set --identity <user-assigned-identity-resource-id>` run before the first ACR-image update, and why is the registry entry not in the Bicep template?
+4. Why is the AcrPull role assigned before the Container App resource is deployed, and why does Express require a user-assigned identity?
 5. Why is the Event Grid subscription created only *after* `func publish`? What endpoint does it use and which system key authenticates it?
 6. Why does Flex Consumption need `--build local`? What breaks on macOS without the `PIP_*` env vars?
 7. Which model version is deployed and why not `gpt-4o-mini`? Where do you check deprecations?
@@ -412,7 +410,7 @@ flowchart LR
 - **P1-Q7:** placeholder MCR image revision until the real ACR image is pushed in Phase 2.
 - **P2-Q1:** `TasksOperationsNotAllowed` on student subs; ACR Tasks need Standard/Premium. Runner-side build + `az acr login --expose-token` works on Basic.
 - **P2-Q2:** base64 tar of `~/.azure` token store (msal_token_cache.json + azureProfile.json); workflows decode it into `$HOME/.azure` on the runner and run `az account set`. Public fork → anyone with write access can read secrets via a workflow.
-- **P2-Q4:** the platform mints an ACR pull token at first revision provisioning; AcrPull is only assigned by rbac.bicep *after* the containerapp module — declaring the registry in Bicep deadlocks. CI adds it via `registry set` once AcrPull exists.
+- **P2-Q4:** Express environments require a user-assigned identity. Bicep assigns AcrPull before creating/updating the app and configures that identity for ACR pulls, so existing private images can be deployed during infra redeploys.
 - **P2-Q5:** the blob-extension webhook endpoint is validated against the published function; key = `blobs_extension` system key from `listkeys`.
 - **P2-Q6:** Flex has no remote/Oryx build; `--build local` runs pip on the host — on macOS without the `PIP_PLATFORM=manylinux2014_x86_64 PIP_PYTHON_VERSION=3.13 PIP_ABI=cp313 PIP_ONLY_BINARY=:all:` env vars (after `rm -rf .python_packages`) it packages macOS wheels → Linux host fails with `invalid ELF header` (cryptography `_rust.abi3.so`), 0 functions loaded.
 - **P2-Q7:** gpt-5-mini (2025-08-07); gpt-4o-mini (2024-07-18) is deprecating and rejected for new deployments (validation.md).
@@ -450,8 +448,7 @@ The issues students hit most often in the dry run:
 | Deployment fails **midway** (e.g. `AKSCapacityHeavyUsage` on the Container Apps env) | `az group delete --name <rg> --yes`, then re-run with a **fresh rgName + new deployment name** (`--name clc3-2026-r2`) in the next candidate region from preflight | [README step 4](../README.md#4-deploy-the-infrastructure), validation.md |
 | Upload returns **401** although you used the preflight token (a CI `infra-deploy` run rotated it to the `UPLOAD_TOKEN` secret) | Read the current token and retry: `az containerapp secret show --name <containerAppName> --resource-group <rg> --secret-name upload-token --query value -o tsv` | validation.md E14 |
 | Function app shows **0 functions** / `invalid ELF header` after publish on macOS | Use the exact command in Phase 2 step 3 (`rm -rf .python_packages` + `PIP_PLATFORM=manylinux2014_x86_64 PIP_PYTHON_VERSION=3.13 PIP_ABI=cp313 PIP_ONLY_BINARY=:all:`), then confirm `1 functions loaded` in `AppTraces` | validation.md E15 |
-| `az containerapp registry set --identity system` fails with **`ExpressRegistrySystemIdentityNotSupported`** | Express environments require a user-assigned managed identity. Redeploy infra to attach the new identity, then rerun the `containerapp-deploy` workflow; for a manual deploy, get `containerAppIdentityResourceId` from the deployment outputs and pass it to `--identity`. | [README step 6](../README.md#6-deploy-the-upload-container-app), validation.md C1 |
-| `az containerapp update --image <acr>…` fails (no registry credentials) on a manual deploy | Run `az containerapp registry set --name <containerAppName> --resource-group <rg> --server <acrLoginServer> --identity <user-assigned-identity-resource-id>` first, then `update` (Phase 2 step 5) | validation.md C1/E16 |
+| Infra deployment fails pulling a previously pushed ACR image | Re-run with the updated Bicep: it assigns `AcrPull` to a user-assigned identity before creating/updating the app and configures that identity for ACR pulls. Then rerun `containerapp-deploy` if needed. | [README step 6](../README.md#6-deploy-the-upload-container-app), validation.md C1 |
 | Manual `func publish` while the CI `function-deploy` run is in flight → `409 DeploymentConflictException` | Wait for the workflow run to finish, then re-run your manual publish (or vice versa) | validation.md E19 |
 | KQL error **SEM0100** on `StorageBlobLogs` | The columns are `Uri`, `StatusCode`, `CallerIpAddress` — **not** `Uri_s`/`StatusCode_d`/`CallerIpAddress_s` | validation.md E17 |
 | Event Grid query returns **nothing on success** | Expected: the system topic logs only `DeliveryFailures`. A successful delivery is visible via `AppTraces \| where Message contains "New blob detected(EventGrid)"` | validation.md E18 |

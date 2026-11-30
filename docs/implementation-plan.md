@@ -249,10 +249,10 @@ uap-clc3-2026/
   from the deployment outputs, setup Python 3.13 + Core Tools, `pip install -r requirements.txt`,
   `func azure functionapp publish --build local` (runner-side build — no macOS-wheel issue), then
   create/update the Event Grid blob webhook subscription.
-- `containerapp-deploy.yml`: resolves `ACR_NAME`/`CONTAINER_APP_NAME`/user-assigned identity from the
-  deployment outputs, runner-side `docker build` + `docker push` to ACR with `az acr login --expose-token`
-  (works on Basic SKU with the user token) + `az containerapp registry set --identity <identity-resource-id>`
-  followed by `az containerapp update --image ...`.
+- `containerapp-deploy.yml`: resolves `ACR_NAME`/`CONTAINER_APP_NAME` from the deployment outputs,
+  runner-side `docker build` + `docker push` to ACR with `az acr login --expose-token` (works on Basic
+  SKU with the user token), then `az containerapp update --image ...`. Bicep configures ACR pulls with
+  the app's user-assigned identity after granting `AcrPull` and before creating the app.
   `az acr build` (ACR Tasks) is deliberately NOT used: blocked on Azure for Students
   (`TasksOperationsNotAllowed`) and needs Standard/Premium SKU.
 

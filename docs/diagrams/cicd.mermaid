@@ -17,7 +17,7 @@ flowchart LR
   subgraph actions["GitHub Actions (ubuntu-latest)"]
     login["Login step: decode AZURE_CLI_TOKENS<br/>into $HOME/.azure, az account set"]
     infra["infra-deploy.yml<br/>az deployment sub create (Bicep, subscription scope)"]
-    caDeploy["containerapp-deploy.yml<br/>docker build + push to ACR (runner-side),<br/>az containerapp registry set + update"]
+    caDeploy["containerapp-deploy.yml<br/>docker build + push to ACR (runner-side),<br/>update image (Bicep configures UAMI pull)"]
     fnDeploy["function-deploy.yml<br/>func publish --python --build local,<br/>Event Grid webhook subscription"]
   end
 

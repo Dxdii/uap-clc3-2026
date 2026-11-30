@@ -23,6 +23,7 @@ var environmentName = 'cae-${nameSuffix}'
 var acrName = 'acr${nameSuffix}'
 var appName = 'ca-upload-${nameSuffix}'
 var identityName = 'id-ca-${nameSuffix}'
+var acrPullRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 
 resource acr 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
   name: acrName
@@ -60,10 +61,21 @@ resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-3
   tags: tags
 }
 
+resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, appIdentity.id, acrPullRoleId)
+  scope: acr
+  properties: {
+    roleDefinitionId: acrPullRoleId
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 resource app 'Microsoft.App/containerApps@2025-07-01' = {
   name: appName
   location: location
   tags: tags
+  dependsOn: [acrPull]
   identity: {
     type: 'UserAssigned' // Express environments don't support system-assigned identities
     userAssignedIdentities: {
@@ -78,18 +90,20 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
         targetPort: 8080
         transport: 'auto'
       }
+      registries: [
+        {
+          server: acr.properties.loginServer
+          identity: appIdentity.id
+        }
+      ]
       secrets: [
         {
           name: 'upload-token'
           value: uploadToken
         }
       ]
-      // NOTE: no `registries` entry here on purpose. The placeholder image is
-      // public (MCR), and declaring ACR here would make the platform mint an
-      // ACR token at first-revision time — but AcrPull is only assigned by
-      // modules/rbac.bicep AFTER this module completes (chicken-and-egg).
-      // containerapp-deploy.yml adds the user-assigned identity once AcrPull
-      // has been granted.
+      // The ACR role is assigned before this app resource so that an existing
+      // private image can be pulled during infra redeploys.
     }
     template: {
       containers: [

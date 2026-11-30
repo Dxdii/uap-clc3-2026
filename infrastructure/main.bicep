@@ -170,7 +170,6 @@ module rbac 'modules/rbac.bicep' = {
   dependsOn: [rg]
   params: {
     storageAccountName: storage.outputs.storageAccountName
-    acrName: containerApp.outputs.acrName
     appInsightsName: monitoring.outputs.appInsightsName
     foundryAccountName: foundry.outputs.accountName
     foundryProjectName: foundry.outputs.projectName
