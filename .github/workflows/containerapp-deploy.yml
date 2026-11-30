@@ -100,8 +100,18 @@ jobs:
             -f src/upload-app/Dockerfile src/upload-app
           docker push "$SERVER/upload-app:${{ github.sha }}"
           docker push "$SERVER/upload-app:latest"
-          # Bicep configures this private registry with the app's user-assigned
-          # identity and grants AcrPull before the app resource is created.
+          # Express environments reject managed-identity registry auth, so use
+          # the ACR admin credentials for image pulls. Mask the password because
+          # it is a registry-wide credential.
+          ACR_USER="$(az acr credential show --name "${{ steps.infra.outputs.ACR_NAME }}" --query username -o tsv)"
+          ACR_PASS="$(az acr credential show --name "${{ steps.infra.outputs.ACR_NAME }}" --query 'passwords[0].value' -o tsv)"
+          echo "::add-mask::$ACR_PASS"
+          az containerapp registry set \
+            --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
+            --resource-group "${{ vars.RESOURCE_GROUP }}" \
+            --server "$SERVER" \
+            --username "$ACR_USER" \
+            --password "$ACR_PASS"
           az containerapp update \
             --name "${{ steps.infra.outputs.CONTAINER_APP_NAME }}" \
             --resource-group "${{ vars.RESOURCE_GROUP }}" \

@@ -302,6 +302,8 @@ flowchart LR
    > echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
    > docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
    > docker push "$SERVER/upload-app:latest"
+   > IDENTITY=$(az deployment sub show --name clc3-2026 --query properties.outputs.containerAppIdentityResourceId.value -o tsv)
+   > az containerapp registry set --name <containerAppName> --resource-group $RG --server "$SERVER" --identity "$IDENTITY"
    > az containerapp update --name <containerAppName> --resource-group $RG --image "$SERVER/upload-app:latest"
    > ```
 
@@ -448,7 +450,7 @@ The issues students hit most often in the dry run:
 | Deployment fails **midway** (e.g. `AKSCapacityHeavyUsage` on the Container Apps env) | `az group delete --name <rg> --yes`, then re-run with a **fresh rgName + new deployment name** (`--name clc3-2026-r2`) in the next candidate region from preflight | [README step 4](../README.md#4-deploy-the-infrastructure), validation.md |
 | Upload returns **401** although you used the preflight token (a CI `infra-deploy` run rotated it to the `UPLOAD_TOKEN` secret) | Read the current token and retry: `az containerapp secret show --name <containerAppName> --resource-group <rg> --secret-name upload-token --query value -o tsv` | validation.md E14 |
 | Function app shows **0 functions** / `invalid ELF header` after publish on macOS | Use the exact command in Phase 2 step 3 (`rm -rf .python_packages` + `PIP_PLATFORM=manylinux2014_x86_64 PIP_PYTHON_VERSION=3.13 PIP_ABI=cp313 PIP_ONLY_BINARY=:all:`), then confirm `1 functions loaded` in `AppTraces` | validation.md E15 |
-| Infra deployment fails pulling a previously pushed ACR image | Re-run with the updated Bicep: it assigns `AcrPull` to a user-assigned identity before creating/updating the app and configures that identity for ACR pulls. Then rerun `containerapp-deploy` if needed. | [README step 6](../README.md#6-deploy-the-upload-container-app), validation.md C1 |
+| Infra deployment or image update fails pulling a private ACR image | Confirm infra was deployed with the updated Bicep (UAMI + `AcrPull`). The deploy workflow explicitly registers that UAMI with `az containerapp registry set` before updating the image; rerun both workflows after deploying infra. | [README step 6](../README.md#6-deploy-the-upload-container-app), validation.md C1 |
 | Manual `func publish` while the CI `function-deploy` run is in flight → `409 DeploymentConflictException` | Wait for the workflow run to finish, then re-run your manual publish (or vice versa) | validation.md E19 |
 | KQL error **SEM0100** on `StorageBlobLogs` | The columns are `Uri`, `StatusCode`, `CallerIpAddress` — **not** `Uri_s`/`StatusCode_d`/`CallerIpAddress_s` | validation.md E17 |
 | Event Grid query returns **nothing on success** | Expected: the system topic logs only `DeliveryFailures`. A successful delivery is visible via `AppTraces \| where Message contains "New blob detected(EventGrid)"` | validation.md E18 |

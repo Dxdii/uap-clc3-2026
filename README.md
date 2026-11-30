@@ -218,7 +218,10 @@ TOKEN=$(az acr login --name "$ACR" --expose-token --query accessToken -o tsv)
 echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
 docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
 docker push "$SERVER/upload-app:latest"
-# Bicep has already configured ACR image pulls with the app's user-assigned identity.
+IDENTITY=$(az deployment sub show --name clc3-2026 \
+  --query properties.outputs.containerAppIdentityResourceId.value -o tsv)
+az containerapp registry set --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
+  --server "$SERVER" --identity "$IDENTITY"
 az containerapp update --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
   --image "$SERVER/upload-app:latest"
 ```
@@ -263,40 +266,49 @@ settings for storage, Event Grid, Cosmos DB, ACR, the Foundry account and the fu
 Open **portal → Log Analytics workspaces → `log-<suffix>` → Logs** and try:
 
 ```kusto
-// upload-app container logs (the /upload HTTP handling)
-ContainerAppConsoleLogs_CL
-| where ContainerAppName_s contains "ca-upload" | order by TimeGenerated desc | take 50
-
-// function executions (worker telemetry via App Insights -> same workspace)
-AppTraces | where Message contains "AnalyzeImage" | order by TimeGenerated desc | take 20
-
-// blob uploads seen by the storage account (diagnostic settings on
-// blobServices/default -> resource-specific StorageBlobLogs table)
-StorageBlobLogs
-| where OperationName in ("PutBlob", "PutBlock", "PutBlockList")
-| project TimeGenerated, OperationName, Uri, StatusCode, CallerIpAddress
-| order by TimeGenerated desc | take 20
-
-// AI usage per call — via AllMetrics on the Foundry account (verified live: the
-// AzureOpenAIRequestUsage/Audit/Trace LOG categories do not emit rows for
-// project-endpoint calls; metrics appear within ~1-2 min). Also see
-// ai.azure.com -> project -> Monitoring for the same data in the portal.
-AzureMetrics
-| where ResourceProvider =~ "MICROSOFT.COGNITIVESERVICES"
-  and MetricName in ("AzureOpenAIRequests", "InputTokens", "OutputTokens", "TotalTokens", "Latency")
-| project TimeGenerated, MetricName, Total, UnitName, Resource| order by TimeGenerated desc | take 20
-
-// Cosmos data-plane operations (the function's output-binding writes)
-AzureDiagnostics
-| where ResourceProvider == "MICROSOFT.DOCUMENTDB" and Category == "DataPlaneRequests"
-| project TimeGenerated, OperationName, requestResourceType_s, statusCode_s, requestCharge_s
-| order by TimeGenerated desc | take 20
-
-// Event Grid: the system topic enables only 'DeliveryFailures', so this query shows failures
-// only. A SUCCESSFUL BlobCreated delivery is visible via the function instead:
-//   AppTraces | where Message contains "New blob detected(EventGrid)"
-AzureDiagnostics
-| where ResourceProvider == "MICROSOFT.EVENTGRID" | order by TimeGenerated desc | take 20
+let NameSuffix = "<suffix-from-container-app-name>";
+let Start = ago(1h);
+let End = now();
+union withsource=SourceTable
+(
+    ContainerAppConsoleLogs_CL
+    | where TimeGenerated between (Start .. End)
+    | where ContainerAppName_s == strcat("ca-upload-", NameSuffix)
+    | where Log_s has "POST /upload"
+    | project TimeGenerated, Stage="1. upload app", Operation="POST /upload",
+              ResultCode="", Details=Log_s
+),
+(
+    StorageBlobLogs
+    | where TimeGenerated between (Start .. End)
+    | where AccountName == strcat("st", NameSuffix)
+    | where Uri has "/imageanalysis/"
+    | where OperationName in~ ("PutBlob", "GetBlobProperties", "GetBlob")
+    | project TimeGenerated, Stage="2. blob storage", Operation=tostring(OperationName),
+              ResultCode=tostring(StatusCode),
+              Details=strcat(Uri, " | CallerIp=", CallerIpAddress, " | ObjectKey=", ObjectKey)
+),
+(
+    AppTraces
+    | where TimeGenerated between (Start .. End)
+    | where Message has_any ("New blob detected(EventGrid)", "AnalyzeImage triggered", "Wrote Cosmos document")
+    | project TimeGenerated, Stage="3. function / analyzer", Operation=tostring(OperationName),
+              ResultCode="", Details=Message
+),
+(
+    AzureDiagnostics
+    | where TimeGenerated between (Start .. End)
+    | where ResourceProvider =~ "MICROSOFT.DOCUMENTDB"
+    | where Category =~ "DataPlaneRequests"
+    | where requestResourceId_s has "/dbs/ImageAnalysis/colls/results"
+    | where OperationName in ("Read", "Create")
+    | project TimeGenerated, Stage="4. cosmos db", Operation=tostring(OperationName),
+              ResultCode=tostring(statusCode_s),
+              Details=strcat(requestResourceType_s, " ", requestResourceId_s, " | charge=", requestCharge_s)
+)
+| project TimeGenerated, Stage, SourceTable, Operation, ResultCode, Details
+| order by TimeGenerated asc
+| take 5000
 ```
 
 Platform **metrics** (CPU, requests, RU/s, …) need no setup: **portal → any resource → Monitor →
@@ -322,6 +334,11 @@ The workflows in `.github/workflows/` deploy infra, function and container app o
   (`az acr build` is not used: ACR Tasks are blocked on student subscriptions), then updates the Container App.
 * `function-deploy.yml` — `func azure functionapp publish --build local` (Flex has no remote build) and
   creates/updates the Event Grid blob webhook subscription.
+
+The container-app workflow sets the ACR admin credentials on the app for private image pulls because
+managed-identity registry authentication is not supported by the target Express environment. The
+workflow retrieves the password during deployment and masks it in Actions logs. Keep repository access
+restricted: the ACR admin credential grants registry-wide access.
 
 **Authentication:** students cannot create service principals in the FH OOe tenant (app registration is
 disabled — verified with `az ad app create`: "Insufficient privileges"). Therefore `preflight.sh` step 6

@@ -34,7 +34,7 @@ resource acr 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
   }
   properties: {
     publicNetworkAccess: 'Enabled'
-    adminUserEnabled: false
+    adminUserEnabled: true // Required by the workflow for Express-compatible image pulls.
   }
 }
 
