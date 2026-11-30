@@ -14,7 +14,7 @@ flowchart LR
   end
 
   user -->|"1. POST /upload + X-Upload-Token"| ca
-  acr -->|"image pull (AcrPull on app identity)"| ca
+  acr -->|"image pull (ACR admin credentials)"| ca
   ca -->|"2. PUT blob<br/>(Storage Blob Data Contributor)"| st
   st -->|"3. BlobCreated event"| eg
   eg -->|"4. webhook /runtime/webhooks/blobs"| fn

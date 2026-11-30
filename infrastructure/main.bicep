@@ -48,7 +48,7 @@ param modelCapacity int = 1
 @description('Name of the model deployment inside Foundry (used as the model name in SDK calls).')
 param modelDeploymentName string = 'gpt-5-mini'
 
-@description('Upload-app container image. Default = public MCR placeholder (pullable; unhealthy until replaced). Set to <acr>.azurecr.io/upload-app:latest to keep the deployed app across infra redeploys (infra-deploy.yml does this automatically when the tag exists).')
+@description('Upload-app container image. Default = public MCR placeholder (pullable; unhealthy until replaced). Keep the default: the app has no ACR credentials in Bicep, so a private ACR image would fail to pull. containerapp-deploy.yml re-applies the real image after every infra-deploy.')
 param uploadAppImage string = 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
 
 @description('Shared token for the upload endpoint (X-Upload-Token header). Pass your own (openssl rand -hex 16) so it survives infra redeploys; otherwise a random GUID is used per deployment and must be re-read via "az containerapp secret show".')
@@ -174,7 +174,6 @@ module rbac 'modules/rbac.bicep' = {
     foundryAccountName: foundry.outputs.accountName
     foundryProjectName: foundry.outputs.projectName
     functionPrincipalId: functionApp.outputs.principalId
-    containerAppPrincipalId: containerApp.outputs.principalId
   }
 }
 

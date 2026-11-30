@@ -24,12 +24,19 @@ on:
   push:
     branches: [main]
     paths: ["src/upload-app/**"]
+  # infra-deploy resets the app to the public placeholder image (no ACR
+  # credentials in Bicep) -> re-apply the real image after every infra run.
+  workflow_run:
+    workflows: [infra-deploy]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
   deploy:
+    # for workflow_run triggers only continue when infra-deploy succeeded
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

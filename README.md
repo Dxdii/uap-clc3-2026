@@ -218,7 +218,12 @@ TOKEN=$(az acr login --name "$ACR" --expose-token --query accessToken -o tsv)
 echo "$TOKEN" | docker login "$SERVER" -u 00000000-0000-0000-0000-000000000000 --password-stdin
 docker build --platform linux/amd64 -t "$SERVER/upload-app:latest" -f src/upload-app/Dockerfile src/upload-app
 docker push "$SERVER/upload-app:latest"
-# The infrastructure deployment already configures ACR admin credentials on the app.
+# pull auth uses the ACR admin user (Express environments, e.g. Azure for Students, reject
+# managed-identity registry auth); Bicep does not configure it, so set it here:
+az containerapp registry set --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
+  --server "$SERVER" \
+  --username "$(az acr credential show -n "$ACR" --query username -o tsv)" \
+  --password "$(az acr credential show -n "$ACR" --query 'passwords[0].value' -o tsv)"
 az containerapp update --name <containerAppName> --resource-group rg-clc3-<your-lastname> \
   --image "$SERVER/upload-app:latest"
 ```
@@ -227,8 +232,9 @@ az containerapp update --name <containerAppName> --resource-group rg-clc3-<your-
 > Container Apps run on linux/amd64 nodes; pushing an arm64-only image succeeds, but the revision
 > then fails with `ImagePullBackOff` / "no matching manifest … not found" (verified live).
 
-(The CI workflow tags the image with the commit SHA **and** `latest`; `latest` is what infra redeploys
-reuse, so re-running the infra deployment does not reset the app to the placeholder image.)
+(The CI workflow tags the image with the commit SHA **and** `latest`. An infra redeploy resets the app to
+the placeholder image, so `containerapp-deploy` runs automatically after every successful `infra-deploy`
+and puts the real image back.)
 
 ## 7. Test end-to-end
 
